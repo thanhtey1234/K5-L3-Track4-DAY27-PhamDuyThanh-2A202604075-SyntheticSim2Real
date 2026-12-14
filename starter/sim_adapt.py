@@ -10,8 +10,8 @@ def channel_mean_std(X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     Độ lệch chuẩn mỗi kênh được chặn dưới bởi 1e-6 để tránh chia cho 0.
     """
     X = np.asarray(X, dtype=float)
-    mean = np.full(X.shape[1], X.mean(), dtype=float)
-    std = np.full(X.shape[1], max(float(X.std()), 1e-6), dtype=float)
+    mean = X.mean(axis=0)
+    std = np.maximum(X.std(axis=0), 1e-6)
     return mean, std
 
 
@@ -28,7 +28,12 @@ def sanitize_sim_pool(
     Trả về `(clean_embs, clean_labels, stats)` với `stats` gồm:
         `total`, `dropped_nonfinite`, `dropped_outlier`, `kept` (mẫu nonfinite ưu tiên đếm trước outlier).
     """
-    raise NotImplementedError("TODO CP4: sanitize_sim_pool")
+    finite = np.isfinite(sim_embs).all(axis=1)
+    outliers = finite & (np.abs(sim_embs) > max_abs).any(axis=1)
+    keep = finite & ~outliers
+    return sim_embs[keep], sim_labels[keep], dict(
+        total=len(keep), dropped_nonfinite=int((~finite).sum()),
+        dropped_outlier=int(outliers.sum()), kept=int(keep.sum()))
 
 
 def estimate_real_gap(
@@ -48,7 +53,16 @@ def estimate_real_gap(
 
     Trả về dict chứa các khoá trên.
     """
-    raise NotImplementedError("TODO CP4: estimate_real_gap")
+    mean, std = channel_mean_std(sim_embs)
+    active = np.abs(real_unlabeled_embs) > zero_tol
+    mu, sigma = np.zeros_like(mean), np.ones_like(std)
+    for j, col in enumerate(real_unlabeled_embs.T):
+        values = col[active[:, j]].astype(float)
+        if values.size:
+            mu[j], sigma[j] = values.mean(), max(values.std(), 1e-6)
+    return dict(sim_mean=mean, sim_std=std, real_active_mean=mu, real_active_std=sigma,
+                dropout_p=float((~active).mean()) if active.size else 0.0,
+                mean_l2_gap=float(np.linalg.norm(mu - mean)))
 
 
 def apply_targeted_dr(
@@ -67,4 +81,11 @@ def apply_targeted_dr(
         4. Giả lập rớt tín hiệu cảm biến: lấy `drop_mask = rng.random(S.shape) < dropout_p`, gán `X[drop_mask] = 0.0`.
         5. Trả về `X` (kiểu float).
     """
-    raise NotImplementedError("TODO CP4: apply_targeted_dr")
+    rng = np.random.default_rng(seed)
+    g = gap_stats
+    z = (np.asarray(sim_embs, dtype=float) - g['sim_mean']) / g['sim_std']
+    scale = rng.uniform(1 - jitter_range, 1 + jitter_range, z.shape)
+    shift = rng.normal(0, jitter_range, z.shape) * g['real_active_std']
+    x = z * (g['real_active_std'] * scale) + g['real_active_mean'] + shift
+    x[rng.random(z.shape) < g['dropout_p']] = 0
+    return x

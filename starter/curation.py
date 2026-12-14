@@ -10,7 +10,9 @@ def cosine_sim_matrix(A: np.ndarray, B: np.ndarray) -> np.ndarray:
     An toàn với vector không (chia cho max(||v||_2, 1e-12)).
     Ví dụ: A = [[1, 0]], B = [[1, 1], [0, 2]] -> [[0.707107, 0.0]].
     """
-    raise NotImplementedError("TODO CP3: cosine_sim_matrix")
+    def normalize(x):
+        return x / np.maximum(np.linalg.norm(x, axis=1, keepdims=True), 1e-12)
+    return normalize(A) @ normalize(B).T
 
 
 def dedup_and_decontaminate(
@@ -32,7 +34,18 @@ def dedup_and_decontaminate(
     Trả về `(final_keep_mask, stats)` với `stats` gồm:
         `candidates_in`, `dropped_val_leak`, `dropped_duplicate`, `kept_final`.
     """
-    raise NotImplementedError("TODO CP3: dedup_and_decontaminate")
+    ids = np.flatnonzero(candidate_mask)
+    leaks = (cosine_sim_matrix(embs[ids], val_embs) >= leak_thresh).any(axis=1)
+    remaining = ids[~leaks]
+    sim = cosine_sim_matrix(embs[remaining], embs[remaining])
+    keep = np.zeros(len(embs), dtype=bool)
+    chosen = []
+    for i, idx in enumerate(remaining):
+        if not (sim[i, chosen] >= dup_thresh).any():
+            chosen.append(i)
+            keep[idx] = True
+    return keep, dict(candidates_in=len(ids), dropped_val_leak=int(leaks.sum()),
+                      dropped_duplicate=len(remaining) - len(chosen), kept_final=len(chosen))
 
 
 def effective_sample_size(weights: np.ndarray) -> float:
@@ -42,7 +55,8 @@ def effective_sample_size(weights: np.ndarray) -> float:
     tổng số lượt mẫu = 1180, nhưng sum(w^2) = 980 + 2000 = 2980 -> ESS = 1180^2 / 2980 ≈ 467.25.
     Trả về 0.0 nếu mảng rỗng hoặc tổng trọng số <= 0.
     """
-    raise NotImplementedError("TODO CP3: effective_sample_size")
+    w = np.asarray(weights, dtype=float)
+    return float(w.sum() ** 2 / np.sum(w ** 2)) if w.sum() > 0 else 0.0
 
 
 def select_informative_budget(
@@ -66,4 +80,14 @@ def select_informative_budget(
            theo `u_i` GIẢM DẦN (hoà thì chỉ số `i` nhỏ hơn đứng trước).
         5. Trả về mảng bool `selected_mask` dài bằng `len(labels)`.
     """
-    raise NotImplementedError("TODO CP3: select_informative_budget")
+    ids = np.flatnonzero(keep_mask)
+    if len(ids) <= budget_k:
+        return keep_mask.copy()
+    u = 1 - np.abs(2 * v1_probs[ids] - 1)
+    order = ids[np.argsort(-u, kind='stable')]
+    selected = np.zeros(len(labels), dtype=bool)
+    quota = int(np.floor(budget_k * min_class_ratio))
+    for label in (0, 1):
+        selected[order[labels[order] == label][:quota]] = True
+    selected[order[~selected[order]][:budget_k - selected.sum()]] = True
+    return selected
